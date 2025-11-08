@@ -47,6 +47,67 @@ class WebScraperToMarkdown:
             print(f"오류: 웹 페이지를 가져올 수 없습니다. ({e})")
             return None
 
+    def _should_remove_element(self, tag):
+        """
+        불필요한 요소인지 판단
+
+        Args:
+            tag: BeautifulSoup 태그
+
+        Returns:
+            bool: 제거해야 하면 True
+        """
+        try:
+            if not tag or not hasattr(tag, 'name'):
+                return False
+
+            tag_name = tag.name
+
+            # 구조적/기능적 요소
+            if tag_name in ['script', 'style', 'noscript', 'meta', 'link', 'iframe',
+                            'header', 'nav', 'footer', 'aside', 'form']:
+                return True
+
+            # 클래스와 ID 안전하게 가져오기
+            try:
+                class_name = tag.get('class', [])
+            except:
+                class_name = []
+
+            try:
+                tag_id = tag.get('id', '')
+            except:
+                tag_id = ''
+
+            # 불필요한 클래스/ID 키워드
+            unwanted_keywords = [
+                'ad', 'advertisement', 'ads', 'banner', 'advert',
+                'recommend', 'related', 'suggested', 'trending', 'popular',
+                'share', 'sharing', 'social', 'twitter', 'facebook',
+                'navigation', 'menu', 'navbar', 'breadcrumb',
+                'sidebar', 'aside', 'widget', 'footer', 'header',
+                'subscribe', 'signup', 'signin', 'paywall', 'modal',
+                'comments', 'comment-', 'reply', 'button-share',
+                'dialog', 'popup', 'overlay', 'cookie', 'notification'
+            ]
+
+            # 클래스 확인
+            if isinstance(class_name, list):
+                for cls in class_name:
+                    if any(keyword in cls.lower() for keyword in unwanted_keywords):
+                        return True
+            else:
+                if any(keyword in str(class_name).lower() for keyword in unwanted_keywords):
+                    return True
+
+            # ID 확인
+            if tag_id and any(keyword in str(tag_id).lower() for keyword in unwanted_keywords):
+                return True
+
+            return False
+        except Exception:
+            return False
+
     def extract_content(self, html):
         """
         HTML에서 메인 콘텐츠 추출
@@ -59,25 +120,55 @@ class WebScraperToMarkdown:
         """
         soup = BeautifulSoup(html, 'html.parser')
 
-        # 제목 추출
+        # 제목 추출 (meta 태그 제거 전에)
         title = ""
-        if soup.title:
-            title = soup.title.string
-        elif soup.find('h1'):
-            title = soup.find('h1').get_text(strip=True)
+        og_title = soup.find('meta', attrs={'property': 'og:title'})
+        if og_title:
+            title = og_title.get('content', '')
+        else:
+            title_tag = soup.find('meta', attrs={'name': 'title'})
+            if title_tag:
+                title = title_tag.get('content', '')
+            elif soup.title and soup.title.string:
+                title = soup.title.string
 
-        # 메인 콘텐츠 추출 (article, main, content 태그 우선)
+        # 모든 불필요한 요소 제거
+        for tag in soup.find_all(True):
+            if self._should_remove_element(tag):
+                tag.decompose()
+
+        # 메인 콘텐츠 추출 (article, main 등 선호도 높은 태그)
         main_content = None
-        for tag in ['article', 'main', 'div[role="main"]', '.content', '.main-content', '.post-content']:
-            main_content = soup.select_one(tag)
+        selectors = [
+            'article',
+            'main',
+            '[role="main"]',
+            '.article-body',
+            '.article-content',
+            '.post-content',
+            '.entry-content',
+            '.story',
+            '.content-main',
+        ]
+
+        for selector in selectors:
+            main_content = soup.select_one(selector)
             if main_content:
                 break
 
-        # 메인 콘텐츠가 없으면 body 전체 사용
+        # 찾지 못한 경우 가장 큰 텍스트 컨테이너 찾기
         if not main_content:
-            main_content = soup.body if soup.body else soup
+            body = soup.find('body')
+            if body:
+                main_content = body
 
-        return title, str(main_content)
+        # 추가 정제 - 남은 불필요한 요소 제거
+        if main_content:
+            for tag in main_content.find_all(True):
+                if self._should_remove_element(tag):
+                    tag.decompose()
+
+        return title, str(main_content) if main_content else ""
 
     def html_to_markdown(self, html):
         """
@@ -90,7 +181,39 @@ class WebScraperToMarkdown:
             str: 마크다운 형식의 텍스트
         """
         markdown = markdownify(html, heading_style="atx", escape_misc=False)
-        return markdown.strip()
+
+        # 텍스트 정제
+        lines = markdown.split('\n')
+        cleaned_lines = []
+
+        for line in lines:
+            # 과도한 공백 제거
+            line = line.strip()
+
+            # 불필요한 텍스트 패턴 제거
+            # JavaScript 코드나 JSON 같은 것들 필터링
+            if (line.startswith('window.') or
+                line.startswith('var ') or
+                line.startswith('function ') or
+                line.startswith('{') or
+                'document.' in line or
+                'addEventListener' in line or
+                'innerHTML' in line or
+                'querySelector' in line or
+                '___' in line or
+                'window\\' in line):
+                continue
+
+            # 비어있지 않은 라인만 추가
+            if line:
+                cleaned_lines.append(line)
+
+        # 과도한 빈 줄 제거 (연속된 3개 이상의 빈 줄을 2개로 제한)
+        result = '\n'.join(cleaned_lines)
+        while '\n\n\n' in result:
+            result = result.replace('\n\n\n', '\n\n')
+
+        return result.strip()
 
     def generate_filename(self, url, title):
         """
