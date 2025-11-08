@@ -1,3 +1,5 @@
 requests==2.31.0
 beautifulsoup4==4.12.2
 markdownify==0.11.6
+playwright==1.40.0
+trafilatura==1.6.4
